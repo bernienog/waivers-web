@@ -69,6 +69,16 @@ CREATE TABLE IF NOT EXISTS fp_wire (
   scoring TEXT NOT NULL DEFAULT '',
   fetched_at INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS nfl_games (
+  game_id TEXT PRIMARY KEY,
+  season TEXT NOT NULL DEFAULT '',
+  week INTEGER NOT NULL DEFAULT 0,
+  away TEXT NOT NULL DEFAULT '',
+  home TEXT NOT NULL DEFAULT '',
+  start_ms INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT '',
+  fetched_at INTEGER NOT NULL DEFAULT 0
+);
 """
 
 def _data_dir():

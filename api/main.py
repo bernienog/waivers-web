@@ -86,7 +86,7 @@ async def _unhandled(request: Request, exc: Exception):
 
 # Versión del backend (health + footer UI): la única forma de saber qué
 # build corre tras un reinstall (NSIS salta archivos bloqueados).
-APP_VERSION = "0.1.46"
+APP_VERSION = "0.1.48"
 def _uid():
     """User id dinámico (el wizard lo guarda sin reinicio)."""
     return os.environ.get("SLEEPER_USER_ID", "")
@@ -934,9 +934,15 @@ def free_agents(league_id: str, q: str = "", limit: int = 20,
                             clears_ok=clears_ok)
     pendientes = set(transacciones.get("pending_player_ids") or [])
     # Exención del lunes en semanal default: el pool está en W por el limbo
-    # entre semanas, pero los equipos en bye siguen agregables. Los byes
-    # salen del snapshot local del wire (cero llamadas): si no hay snapshot
-    # vigente para esta semana, el set queda vacío y todo sigue en W.
+    # entre semanas, pero los equipos en bye y los del Monday Night previos
+    # al kickoff siguen agregables. Salen del scoreboard guardado (con el
+    # snapshot del wire como respaldo); sin datos vigentes, los sets quedan
+    # vacíos y todo sigue en W.
+    # Lock por semana jugada: con pool libre, el que ya jugó va a waivers
+    # hasta el próximo cierre (jueves noche visto el domingo era el hueco:
+    # + de viernes a domingo donde Sleeper da W). La cobertura se asegura
+    # perezosamente (tope 6 GETs, 1 vez/24 h); fuera de temporada no se
+    # toca la red por esta vía.
     _prog = pub.build_waiver_schedule(lg_full.get("settings") or {},
                                       now_ms=_now_ms)
     try:
@@ -945,17 +951,34 @@ def free_agents(league_id: str, q: str = "", limit: int = 20,
         _leg = 0
     _monday = _prog.get("mode") == "weekly" and _prog.get("weekday") == 0
     _byes = set()
-    if _monday and _leg > 0:
+    _pre = set()
+    _kicked = set()
+    _played_hasta = _prog.get("next_run_ms") or 0
+    if (_leg > 0 and (lg_full.get("status") or "") == "in_season"
+            and (win.get("pool_state") == "free" or _monday)):
         try:
             from core import fantasypros as fp
-            _byes = fp.bye_teams(connect(), _leg, now_ms=_now_ms)
+            from core import nfl_schedule as sched
+            _cx = connect()
+            _todos = {str(v.get("team") or "").upper()
+                      for v in pmap.values()} - {""}
+            if _monday:
+                _byes, _pre = sched.monday_free_teams(_cx, _leg, _todos,
+                                                      now_ms=_now_ms)
+                if not _byes and not _pre:
+                    _byes = fp.bye_teams(_cx, _leg, now_ms=_now_ms)
+            else:
+                _filas_sem = sched.ensure_week(_cx, _leg, now_ms=_now_ms)
+                _kicked = sched.kicked_teams(_filas_sem, _now_ms)
         except Exception:
-            _byes = set()
+            _byes, _pre, _kicked = set(), set(), set()
     def fila(pid, v):
         estado = pub.resolve_player_row(pid, clears, pendientes, win, _now_ms,
                                         team=v.get("team") or "",
-                                        bye_teams=_byes,
-                                        monday_bye_free=_monday)
+                                        bye_teams=_byes, pregame_teams=_pre,
+                                        monday_bye_free=_monday,
+                                        kicked_teams=_kicked,
+                                        played_until=_played_hasta)
         estado.update(v)
         estado["player_id"] = str(pid)
         return estado

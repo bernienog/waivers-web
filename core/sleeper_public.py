@@ -598,7 +598,9 @@ def classify_waiver_pool(schedule, transactions, clears_ok=True, now_ms=None):
 
 
 def resolve_player_row(pid, clears, pending_player_ids, pool, now_ms=None,
-                       team=None, bye_teams=None, monday_bye_free=False):
+                       team=None, bye_teams=None, pregame_teams=None,
+                       monday_bye_free=False, kicked_teams=None,
+                       played_until=0):
     """Estado efectivo de UNA fila: el pool nunca hereda su `clears_at`.
 
     `monday_bye_free` + `bye_teams`: exención del lunes en ligas semanales.
@@ -607,7 +609,9 @@ def resolve_player_row(pid, clears, pending_player_ids, pool, now_ms=None,
     juegan, no hay lock de partido. Solo lunes, solo
     semanal, solo con snapshot vigente: cualquier duda deja el W puesto.
     Un `clears_at` futuro o una transacción pendiente siguen mandando sobre
-    la exención (recién dropeado va con W aunque su equipo descanse)."""
+    la exención (recién dropeado va con W aunque su equipo descanse).
+    `kicked_teams` + `played_until`: lock por semana jugada con pool libre.
+    El que ya jugó va a waivers hasta el próximo cierre."""
     import time as _t
 
     ahora = now_ms if now_ms is not None else int(_t.time() * 1000)
@@ -630,10 +634,13 @@ def resolve_player_row(pid, clears, pending_player_ids, pool, now_ms=None,
                    else "jugador en waivers por drop reciente")
     elif (monday_bye_free and estado_pool == "locked"
             and (pool.get("debug") or {}).get("mode") == "weekly"
-            and (team or "").upper() in set(bye_teams or ())):
+            and ((team or "").upper() in set(bye_teams or ())
+                 or (team or "").upper() in set(pregame_teams or ()))):
         estado, accion, bloqueada, desconocida = "free", "pickup", False, False
         hasta = None
-        detalle = "equipo en semana de descanso"
+        detalle = ("equipo en semana de descanso"
+                   if (team or "").upper() in set(bye_teams or ())
+                   else "juega el lunes (previo al kickoff)")
     elif estado_pool == "uncertain":
         estado, accion, bloqueada, desconocida = "uncertain", "none", False, True
         hasta = pool.get("until_ms")
@@ -646,6 +653,14 @@ def resolve_player_row(pid, clears, pending_player_ids, pool, now_ms=None,
         estado, accion, bloqueada, desconocida = "locked", "claim", True, False
         hasta = pool.get("until_ms")
         detalle = pool.get("reason", "")
+    elif (estado_pool == "free"
+            and (team or "").upper() in set(kicked_teams or ())):
+        # Jugó esta semana: va a waivers hasta el próximo cierre, aunque el
+        # pool esté libre (jueves noche jugando el domingo en la mañana es
+        # el caso que dolía: + de viernes a domingo donde Sleeper da W).
+        estado, accion, bloqueada, desconocida = "locked", "claim", True, False
+        hasta = played_until or None
+        detalle = "jugó esta semana (va a waivers)"
     elif estado_pool == "free":
         estado, accion, bloqueada, desconocida = "free", "pickup", False, False
         hasta = None
