@@ -585,3 +585,44 @@ details[open] .chev::after { content: '▾'; }
   justify-content: space-between; margin-top: 12px; padding-top: 12px;
   border-top: 1px solid var(--line);
 }
+.sched-bar {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.3fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 900px) { .sched-bar { grid-template-columns: 1fr; } }
+.sched-fa-list {
+  max-height: 540px; overflow-y: auto; padding-right: 4px;
+  scrollbar-width: thin; scrollbar-color: #2a3350 transparent;
+}
+.sched-roster-list {
+  max-height: 240px; overflow-y: auto; padding-right: 4px;
+  scrollbar-width: thin; scrollbar-color: #2a3350 transparent;
+}
+.sched-fa-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 48px 34px auto;
+  gap: 8px; align-items: center;
+  padding: 7px 8px; border: 1px solid var(--line); border-radius: 8px;
+  margin-bottom: 6px; background: var(--panel-2);
+}
+.sched-fa-row.sel { border-color: var(--green); background: rgba(0, 209, 143, 0.08); }
+.sched-fa-row .nm { min-width: 0; }
+.sched-fa-row .nm-top {
+  font-size: 13px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sched-fa-row .nm-sub { font-size: 11px; color: var(--muted); }
+.sched-fa-row .pts { text-align: right; font-weight: 700; font-size: 13px; color: var(--green); }
+.sched-roster-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;
+  margin-bottom: 5px; background: var(--panel-2); font-size: 13px;
+}
+.sched-roster-row.sel { border-color: var(--red); background: rgba(255, 77, 94, 0.08); }
+.sched-roster-row.locked { opacity: 0.55; }
+.sched-composer {
+  border: 1px solid var(--green); background: rgba(0, 209, 143, 0.05);
+  border-radius: 10px; padding: 12px; margin-bottom: 12px;
+}

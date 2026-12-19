@@ -7,25 +7,31 @@ import {
   type ScheduledQueueItem,
 } from '../api';
 import type { League } from '../types';
+import type { FA } from './FreeAgentsPanel';
 import { Avatar, PosChip } from './PlayerBits';
-
-interface SearchHit {
-  player_id: string;
-  name: string;
-  pos?: string;
-  team?: string;
-  rank?: number | null;
-  inj?: string | null;
-}
 
 interface RosterPlayer {
   player_id: string;
   name: string;
   pos?: string;
   team?: string;
+  locked?: boolean;
 }
 
 type ScheduleMode = 'sunday' | 'custom';
+
+const ALL_TABS = ['ALL', 'QB', 'RB', 'WR', 'TE', 'K', 'DEF'];
+
+function tabsFor(positions?: string[] | null): string[] {
+  if (!positions || !positions.length) return ALL_TABS;
+  const rpos = positions.map((p) => String(p).toUpperCase());
+  const out = ['ALL'];
+  for (const t of ['QB', 'RB', 'WR', 'TE', 'K']) {
+    if (rpos.includes(t)) out.push(t);
+  }
+  if (rpos.includes('DEF') || rpos.includes('DST')) out.push('DEF');
+  return out;
+}
 
 function toDatetimeLocalValue(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -35,67 +41,43 @@ function toDatetimeLocalValue(d: Date): string {
   );
 }
 
-/** Convierte valor de <input type="datetime-local"> a "YYYY-MM-DD HH:MM:SS". */
 function toCliAt(val: string): string {
   const clean = (val || '').trim().replace('T', ' ');
   if (!clean) return '';
   return clean.length === 16 ? `${clean}:01` : clean;
 }
 
-/** Calcula el próximo domingo 00:00:01 en America/Los_Angeles para mostrarlo en
- *  hora del Pacífico y en la hora local del usuario. */
 function nextSundayPreview(): { pacific: string; local: string } {
   const now = new Date();
   const fmtParts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Los_Angeles',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    weekday: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit',
     hour12: false,
   });
   const parts = Object.fromEntries(fmtParts.formatToParts(now).map((p) => [p.type, p.value]));
   const wdMap: Record<string, number> = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
   const wd = wdMap[parts.weekday] ?? 0;
   let addDays = (6 - wd + 7) % 7;
-  const h = Number(parts.hour);
-  const m = Number(parts.minute);
-  const s = Number(parts.second);
-  if (addDays === 0 && (h > 0 || m > 0 || s >= 1)) addDays = 7;
-
-  // Buscar el instante UTC exacto que corresponde a YYYY-MM-DD 00:00:01 en LA
+  if (addDays === 0 && (Number(parts.hour) > 0 || Number(parts.minute) > 0 || Number(parts.second) >= 1)) {
+    addDays = 7;
+  }
   const baseUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + addDays, 8, 0, 1);
-  // Ajustar si está en PDT (-7) o PST (-8)
   const cand = new Date(baseUtc);
   const checkH = Number(
     new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/Los_Angeles',
-      hour: '2-digit',
-      hour12: false,
+      timeZone: 'America/Los_Angeles', hour: '2-digit', hour12: false,
     }).format(cand),
   );
   const exact = checkH === 1 ? new Date(baseUtc - 3600_000) : cand;
-
   const pacific = new Intl.DateTimeFormat('es-MX', {
     timeZone: 'America/Los_Angeles',
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    timeZoneName: 'short',
+    weekday: 'short', day: 'numeric', month: 'short',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
   }).format(exact);
   const local = exact.toLocaleString('es-MX', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
+    weekday: 'short', day: 'numeric', month: 'short',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
   });
   return { pacific, local };
 }
@@ -113,7 +95,7 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState('');
 
-  // Horario elegido
+  // Horario
   const [mode, setMode] = useState<ScheduleMode>('sunday');
   const [customAt, setCustomAt] = useState(() => {
     const d = new Date(Date.now() + 15 * 60_000);
@@ -122,21 +104,28 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
   });
   const [saveLog, setSaveLog] = useState(true);
 
-  // Roster de la liga seleccionada (sin Taxi/IR)
+  // Lista real de Agentes Libres (misma fuente que Mis Ligas)
+  const [faQuery, setFaQuery] = useState('');
+  const [faPos, setFaPos] = useState('ALL');
+  const [faSort, setFaSort] = useState<'proj' | 'rank'>('proj');
+  const [faList, setFaList] = useState<FA[]>([]);
+  const [faLoading, setFaLoading] = useState(false);
+  const [faErr, setFaErr] = useState('');
+
+  // Roster real de la liga (con bandera locked para Taxi/IR)
   const [roster, setRoster] = useState<RosterPlayer[] | null>(null);
   const [rosterErr, setRosterErr] = useState('');
 
-  // Formulario de nueva fila
-  const [query, setQuery] = useState('');
-  const [hits, setHits] = useState<SearchHit[]>([]);
-  const [picked, setPicked] = useState<SearchHit | null>(null);
+  // Compositor rápido al hacer clic en un agente libre
+  const [picked, setPicked] = useState<FA | null>(null);
   const [dropId, setDropId] = useState('');
   const [slot, setSlot] = useState('');
   const [note, setNote] = useState('');
   const [showJson, setShowJson] = useState(false);
 
   const loadedDisk = useRef(false);
-  const searchTimer = useRef<number | null>(null);
+  const faTimer = useRef<number | null>(null);
+  const faSeq = useRef(0);
   const toastTimer = useRef<number | null>(null);
 
   const league = useMemo(
@@ -144,6 +133,7 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
     [leagues, leagueId],
   );
   const freeSlots = league?.roster_space?.free ?? 0;
+  const posTabs = useMemo(() => tabsFor(league?.roster_positions), [league?.roster_positions]);
   const sundayInfo = useMemo(() => nextSundayPreview(), []);
 
   function notify(msg: string) {
@@ -156,6 +146,7 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
     if (!leagueId && defaultLeagueId) setLeagueId(defaultLeagueId);
   }, [leagueId, defaultLeagueId]);
 
+  // Cargar cola guardada en disco al abrir la pestaña por primera vez
   useEffect(() => {
     if (!active || loadedDisk.current) return;
     loadedDisk.current = true;
@@ -172,37 +163,57 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
       .catch(() => { /* empezar vacío */ });
   }, [active]);
 
+  // Cargar Agentes Libres reales de la liga (reusa cache 30s del backend)
+  async function loadFreeAgents(q = faQuery, p = faPos, s = faSort, seq = faSeq.current, fresh = false) {
+    if (!leagueId) return;
+    setFaLoading(true);
+    try {
+      const r = await api.freeAgents(leagueId, q, p === 'ALL' ? '' : p, 30, s, fresh);
+      if (faSeq.current !== seq) return;
+      setFaErr('');
+      setFaList(r);
+    } catch (e: unknown) {
+      if (faSeq.current !== seq) return;
+      setFaErr(s === 'proj'
+        ? `sin proyecciones: ${textoDeError(e, codigoDe(e))} — cambia a Rank.`
+        : textoDeError(e, codigoDe(e)));
+      setFaList([]);
+    } finally {
+      if (faSeq.current === seq) setFaLoading(false);
+    }
+  }
+
+  function queueFaLoad(q: string, p: string, s: 'proj' | 'rank' = faSort) {
+    if (faTimer.current !== null) window.clearTimeout(faTimer.current);
+    const seq = ++faSeq.current;
+    faTimer.current = window.setTimeout(() => { void loadFreeAgents(q, p, s, seq); }, 250);
+  }
+
+  // Cargar roster + agentes libres al activar o cambiar de liga
   useEffect(() => {
     if (!active || !leagueId) return;
     setRoster(null);
     setRosterErr('');
+    setPicked(null);
     setDropId('');
+    setFaQuery('');
+    setFaPos('ALL');
+    faSeq.current += 1;
+    void loadFreeAgents('', 'ALL', faSort, faSeq.current, false);
     void api.roster(leagueId)
       .then((r) => {
         const locked = new Set([...(r.taxi ?? []), ...(r.reserve ?? [])]);
-        setRoster((r.players ?? []).filter((p) => !locked.has(p.player_id)));
+        setRoster((r.players ?? []).map((p) => ({ ...p, locked: locked.has(p.player_id) })));
       })
       .catch((e: unknown) => {
         setRoster([]);
         setRosterErr(textoDeError(e, codigoDe(e)));
       });
+    return () => {
+      if (faTimer.current !== null) window.clearTimeout(faTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, leagueId]);
-
-  function onQueryChange(val: string) {
-    setQuery(val);
-    setPicked(null);
-    if (searchTimer.current !== null) window.clearTimeout(searchTimer.current);
-    const trimmed = val.trim();
-    if (trimmed.length < 2) {
-      setHits([]);
-      return;
-    }
-    searchTimer.current = window.setTimeout(() => {
-      void api.search(trimmed)
-        .then((res) => setHits(res))
-        .catch(() => setHits([]));
-    }, 180);
-  }
 
   function bumpMinutes(mins: number) {
     const d = new Date(Date.now() + mins * 60_000);
@@ -211,13 +222,15 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
     setMode('custom');
   }
 
+  function pickFa(fa: FA) {
+    setPicked(fa);
+    if (!slot && fa.pos) setSlot(fa.pos.toLowerCase());
+  }
+
   function addItem() {
-    if (!picked) {
-      notify('Elige un jugador de la búsqueda.');
-      return;
-    }
+    if (!picked) return;
     if (!dropId && freeSlots <= 0) {
-      notify('Sin espacios libres: elige a quién sacar de tu roster.');
+      notify('Sin espacios libres: elige un jugador de tu roster para sacar.');
       return;
     }
     if (items.some((x) => x.add === picked.player_id)) {
@@ -236,8 +249,6 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
     setItems((prev) => [...prev, next]);
     setDirty(true);
     setPicked(null);
-    setQuery('');
-    setHits([]);
     setNote('');
     notify(`Agregado #${items.length + 1}: +${picked.name}`);
   }
@@ -276,7 +287,7 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
       setSavedPath(res.path);
       setHasDiskFile(true);
       setDirty(false);
-      notify(`Cola guardada en disco (${res.count} fila${res.count === 1 ? '' : 's'}).`);
+      notify(`Cola guardada (${res.count} fila${res.count === 1 ? '' : 's'}).`);
     } catch (e: unknown) {
       notify(textoDeError(e, codigoDe(e)));
     } finally {
@@ -306,13 +317,16 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
     }
   }
 
-  // Grupos existentes en la cola para chips de 1 clic
+  const queuedIds = useMemo(() => new Set(items.map((x) => x.add)), [items]);
   const existingSlots = useMemo(
     () => Array.from(new Set(items.map((x) => x.slot).filter(Boolean))),
     [items],
   );
+  const droppableRoster = useMemo(
+    () => (roster ?? []).filter((p) => !p.locked),
+    [roster],
+  );
 
-  // Detectar filas fallback (mismo slot o mismo drop que una fila anterior)
   const fallbackFlags = useMemo(() => {
     const seenSlots = new Set<string>();
     const seenDrops = new Set<string>();
@@ -341,17 +355,15 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
 
   return (
     <>
-      <div className="sched-grid">
-        {/* COLUMNA IZQUIERDA: Paso 1 (Liga y horario) + Paso 2 (Agregar) */}
-        <div>
-          <div className="panel">
+      {/* Barra superior: Liga + Horario */}
+      <div className="panel">
+        <div className="sched-bar">
+          <div>
             <h3 className="sched-step">
               <span className="sched-num">1</span>
-              Liga y horario de disparo
+              Liga
             </h3>
-
-            <div className="sched-field">
-              <label>Liga</label>
+            <div className="sched-field" style={{ marginBottom: 6 }}>
               <select
                 value={leagueId}
                 onChange={(e) => {
@@ -362,191 +374,281 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
               >
                 {leagues.map((l) => (
                   <option key={l.league_id} value={l.league_id}>
-                    {l.name} · {l.mode} · espacios libres {l.roster_space?.free ?? 0}
+                    {l.name} · {l.mode} · libres {l.roster_space?.free ?? 0}
                   </option>
                 ))}
               </select>
             </div>
+            {league && (
+              <small className="muted">
+                <span className={`badge ${league.mode}`}>{league.mode}</span>{' '}
+                {league.record} · libres <b>{freeSlots}</b>
+              </small>
+            )}
+          </div>
 
-            <div className="sched-field" style={{ marginBottom: 8 }}>
-              <label>¿Cuándo quieres que dispare?</label>
-              <div className="tabs" style={{ marginBottom: 8 }}>
-                <button
-                  type="button"
-                  className={mode === 'sunday' ? 'active' : ''}
-                  onClick={() => setMode('sunday')}
-                >
-                  Domingo 00:00:01 Pacific
-                </button>
-                <button
-                  type="button"
-                  className={mode === 'custom' ? 'active' : ''}
-                  onClick={() => setMode('custom')}
-                >
-                  Hora personalizada
-                </button>
-              </div>
-
-              {mode === 'sunday' ? (
-                <div className="sched-timebox">
-                  <span><b>Pacífico:</b> {sundayInfo.pacific}</span>
-                  <span className="muted"><b>Tu hora local:</b> {sundayInfo.local}</span>
-                </div>
-              ) : (
-                <>
-                  <input
-                    type="datetime-local"
-                    step={1}
-                    value={customAt}
-                    onChange={(e) => setCustomAt(e.target.value)}
-                  />
-                  <div className="sched-chips">
-                    <button type="button" className="sched-chip" onClick={() => bumpMinutes(5)}>+5 min</button>
-                    <button type="button" className="sched-chip" onClick={() => bumpMinutes(15)}>+15 min</button>
-                    <button type="button" className="sched-chip" onClick={() => bumpMinutes(30)}>+30 min</button>
-                    <button type="button" className="sched-chip" onClick={() => bumpMinutes(60)}>+1 hora</button>
-                  </div>
-                </>
-              )}
+          <div>
+            <h3 className="sched-step">
+              <span className="sched-num">2</span>
+              Horario
+            </h3>
+            <div className="tabs" style={{ marginBottom: 8 }}>
+              <button
+                type="button"
+                className={mode === 'sunday' ? 'active' : ''}
+                onClick={() => setMode('sunday')}
+              >
+                Domingo 00:00 PST
+              </button>
+              <button
+                type="button"
+                className={mode === 'custom' ? 'active' : ''}
+                onClick={() => setMode('custom')}
+              >
+                Hora exacta
+              </button>
             </div>
 
-            <label className="sched-inline" style={{ fontSize: 12, color: 'var(--muted)', cursor: 'pointer' }}>
+            {mode === 'sunday' ? (
+              <div className="sched-timebox">
+                <span><b>PST:</b> {sundayInfo.pacific}</span>
+                <span className="muted"><b>Local:</b> {sundayInfo.local}</span>
+              </div>
+            ) : (
+              <div className="sched-field" style={{ marginBottom: 6 }}>
+                <input
+                  type="datetime-local"
+                  step={1}
+                  value={customAt}
+                  onChange={(e) => setCustomAt(e.target.value)}
+                />
+                <div className="sched-chips">
+                  <button type="button" className="sched-chip" onClick={() => bumpMinutes(5)}>+5m</button>
+                  <button type="button" className="sched-chip" onClick={() => bumpMinutes(15)}>+15m</button>
+                  <button type="button" className="sched-chip" onClick={() => bumpMinutes(30)}>+30m</button>
+                  <button type="button" className="sched-chip" onClick={() => bumpMinutes(60)}>+1h</button>
+                </div>
+              </div>
+            )}
+
+            <label className="sched-inline" style={{ fontSize: 12, color: 'var(--muted)', cursor: 'pointer', marginTop: 6 }}>
               <input
                 type="checkbox"
                 checked={saveLog}
                 onChange={(e) => setSaveLog(e.target.checked)}
               />
-              Guardar log de la corrida en <code>data/sunday_pickup.log</code>
+              Guardar log
             </label>
           </div>
+        </div>
+      </div>
 
-          <div className="panel">
-            <h3 className="sched-step">
-              <span className="sched-num">2</span>
-              Agregar jugador a la cola
-            </h3>
+      {/* Área principal en 2 columnas: Agentes Libres | Compositor + Cola + Roster + Ejecutar */}
+      <div className="sched-grid">
+        <div className="panel">
+          <div className="sched-cmd-head" style={{ marginBottom: 8 }}>
+            <h3 style={{ margin: 0 }}>Agentes libres</h3>
+            <button
+              type="button"
+              className="iconbtn"
+              title="Refrescar"
+              disabled={faLoading}
+              onClick={() => {
+                faSeq.current += 1;
+                void loadFreeAgents(faQuery, faPos, faSort, faSeq.current, true);
+              }}
+            >
+              ↻
+            </button>
+          </div>
 
-            <div className="sched-field">
-              <label>Jugador a agregar (búsqueda local instantánea)</label>
-              {picked ? (
-                <div className="sched-picked">
-                  <Avatar pid={picked.player_id} name={picked.name} />
-                  <PosChip pos={picked.pos} />
-                  <span style={{ flex: 1 }}>
-                    <strong>{picked.name}</strong>{' '}
-                    <small className="muted">{picked.team || 'FA'} · #{picked.player_id}</small>
-                  </span>
-                  <button
-                    type="button"
-                    className="iconbtn"
-                    title="Cambiar jugador"
-                    onClick={() => { setPicked(null); setQuery(''); }}
-                  >×</button>
-                </div>
-              ) : (
-                <>
-                  <input
-                    placeholder="Escribe nombre (ej. Trey Benson, Rico Dowdle…)"
-                    value={query}
-                    onChange={(e) => onQueryChange(e.target.value)}
-                  />
-                  {hits.length > 0 && (
-                    <div className="sched-hits">
-                      {hits.map((h) => (
-                        <div
-                          key={h.player_id}
-                          className="sched-hit"
-                          onClick={() => { setPicked(h); setHits([]); }}
-                        >
-                          <Avatar pid={h.player_id} name={h.name} />
-                          <PosChip pos={h.pos} />
-                          <span style={{ flex: 1 }}>
-                            {h.name} <small className="muted">{h.team || 'FA'}</small>
-                          </span>
-                          <small className="muted">#{h.player_id}</small>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+          <div className="sched-field" style={{ marginBottom: 8 }}>
+            <input
+              placeholder="Buscar…"
+              value={faQuery}
+              onChange={(e) => {
+                setFaQuery(e.target.value);
+                queueFaLoad(e.target.value, faPos, faSort);
+              }}
+            />
+          </div>
 
-            <div className="sched-field">
-              <label>¿A quién sacas de tu roster? (Taxi/IR filtrados)</label>
-              <select value={dropId} onChange={(e) => setDropId(e.target.value)}>
-                {freeSlots > 0 ? (
-                  <option value="">nadie (usar espacio libre — tienes {freeSlots})</option>
-                ) : (
-                  <option value="">{roster === null ? 'leyendo tu roster…' : 'elige a quién sacar…'}</option>
-                )}
-                {(roster ?? []).map((p) => (
-                  <option key={p.player_id} value={p.player_id}>
-                    {p.name}{p.pos ? ` · ${p.pos}` : ''}
-                  </option>
-                ))}
-              </select>
-              {rosterErr && <small className="muted">{rosterErr}</small>}
-            </div>
-
-            <div className="sched-two">
-              <div className="sched-field" style={{ marginBottom: 0 }}>
-                <label title="Filas con el mismo grupo o mismo drop actúan como fallback">
-                  Grupo / fallback (opcional)
-                </label>
-                <input
-                  placeholder="ej. rb1, k, flex"
-                  value={slot}
-                  onChange={(e) => setSlot(e.target.value)}
-                />
-                {existingSlots.length > 0 && (
-                  <div className="sched-chips">
-                    {existingSlots.map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        className={`sched-chip${slot === s ? ' on' : ''}`}
-                        onClick={() => setSlot(s)}
-                      >
-                        {s}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="sched-field" style={{ marginBottom: 0 }}>
-                <label>Nota (opcional)</label>
-                <input
-                  placeholder="ej. plan B si me ganan"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="sched-foot">
-              <small className="muted">
-                Mismo grupo o mismo drop = fallback automático contra campers.
-              </small>
+          <div className="tabs" style={{ marginBottom: 8 }}>
+            {posTabs.map((t) => (
               <button
+                key={t}
                 type="button"
-                className="primary"
-                onClick={addItem}
-                disabled={!picked || (!dropId && freeSlots <= 0)}
+                className={faPos === t ? 'active' : ''}
+                onClick={() => {
+                  setFaPos(t);
+                  faSeq.current += 1;
+                  void loadFreeAgents(faQuery, t, faSort, faSeq.current);
+                }}
               >
-                + Agregar a la cola
+                {t}
               </button>
-            </div>
+            ))}
+          </div>
+
+          <div className="tabs" style={{ marginBottom: 10 }}>
+            {(['proj', 'rank'] as const).map((s) => (
+              <button
+                key={s}
+                type="button"
+                className={faSort === s ? 'active' : ''}
+                onClick={() => {
+                  setFaSort(s);
+                  faSeq.current += 1;
+                  void loadFreeAgents(faQuery, faPos, s, faSeq.current);
+                }}
+              >
+                {s === 'proj' ? 'Proy ↓' : 'Rank'}
+              </button>
+            ))}
+          </div>
+
+          {faLoading && <div className="loadbar"><div /></div>}
+          {faErr && <div style={{ marginBottom: 8 }}><small className="muted">{faErr}</small></div>}
+
+          <div className="sched-fa-list">
+            {faList.map((p) => {
+              const inQueue = queuedIds.has(p.player_id);
+              const isPicked = picked?.player_id === p.player_id;
+              const estado = p.waiver_state ?? (p.on_waivers ? 'locked' : 'free');
+              return (
+                <div
+                  key={p.player_id}
+                  className={`sched-fa-row${isPicked ? ' sel' : ''}`}
+                >
+                  <Avatar pid={p.player_id} name={p.name} />
+                  <div className="nm">
+                    <div className="nm-top">
+                      {p.name}{' '}
+                      {p.inj ? <span className="badge bad">{p.inj}</span> : null}
+                    </div>
+                    <div className="nm-sub">
+                      {p.pos} · {p.team}{p.opp ? ` vs ${p.opp}` : ''}
+                    </div>
+                  </div>
+                  <span className="pts" title="Puntos proyectados con el scoring de tu liga">
+                    {p.proj != null ? p.proj.toFixed(1) : '·'}
+                  </span>
+                  <span
+                    className={`badge ${estado === 'free' ? 'ok' : 'claim'}`}
+                    style={{ textAlign: 'center' }}
+                    title={p.waiver_detail || (estado === 'free' ? 'agente libre' : 'en waivers')}
+                  >
+                    {estado === 'free' ? '+' : 'W'}
+                  </span>
+                  {inQueue ? (
+                    <span className="badge ok">en cola</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className={isPicked ? 'primary' : ''}
+                      onClick={() => pickFa(p)}
+                    >
+                      {isPicked ? 'elegido' : '+ Cola'}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {!faLoading && faList.length === 0 && (
+              <small className="muted">Sin agentes libres para ese filtro.</small>
+            )}
           </div>
         </div>
 
-        {/* COLUMNA DERECHA: Cola de prioridad + Paso 3 (Probar y ejecutar) */}
+        {/* DERECHA: Compositor rápido + Cola de prioridad + Mi Roster + Comandos */}
         <div>
+          {/* Compositor cuando eliges un agente libre */}
+          {picked && (
+            <div className="sched-composer">
+              <div className="sched-cmd-head" style={{ marginBottom: 8 }}>
+                <div className="sched-inline">
+                  <Avatar pid={picked.player_id} name={picked.name} />
+                  <PosChip pos={picked.pos} />
+                  <strong>+{picked.name}</strong>
+                  <small className="muted">
+                    {picked.team}{picked.proj != null ? ` · ${picked.proj.toFixed(1)} pts` : ''}
+                  </small>
+                </div>
+                <button
+                  type="button"
+                  className="iconbtn"
+                  title="Cancelar selección"
+                  onClick={() => setPicked(null)}
+                >×</button>
+              </div>
+
+              <div className="sched-field">
+                <label>Drop</label>
+                <select value={dropId} onChange={(e) => setDropId(e.target.value)}>
+                  {freeSlots > 0 ? (
+                    <option value="">Sin drop</option>
+                  ) : (
+                    <option value="">{roster === null ? 'Cargando…' : 'Elegir drop…'}</option>
+                  )}
+                  {droppableRoster.map((p) => (
+                    <option key={p.player_id} value={p.player_id}>
+                      {p.name}{p.pos ? ` · ${p.pos}` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sched-two">
+                <div className="sched-field" style={{ marginBottom: 0 }}>
+                  <label>Grupo</label>
+                  <input
+                    placeholder="rb, k, flex"
+                    value={slot}
+                    onChange={(e) => setSlot(e.target.value)}
+                  />
+                  {existingSlots.length > 0 && (
+                    <div className="sched-chips">
+                      {existingSlots.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          className={`sched-chip${slot === s ? ' on' : ''}`}
+                          onClick={() => setSlot(s)}
+                        >
+                          {s}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="sched-field" style={{ marginBottom: 0 }}>
+                  <label>Nota</label>
+                  <input
+                    placeholder="opcional"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="sched-foot" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={!dropId && freeSlots <= 0}
+                  onClick={addItem}
+                >
+                  Agregar
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Cola */}
           <div className="panel">
             <div className="sched-cmd-head" style={{ marginBottom: 10 }}>
               <h3 className="sched-step" style={{ margin: 0 }}>
-                Cola de prioridad ({items.length})
+                Cola ({items.length})
                 {dirty && <span className="badge warn">sin guardar</span>}
                 {!dirty && hasDiskFile && items.length > 0 && (
                   <span className="badge ok">guardada</span>
@@ -564,9 +666,7 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
 
             {items.length === 0 ? (
               <div className="emptystate">
-                <small className="muted">
-                  Tu cola está vacía. Agrega jugadores en el Paso 2 y ordénalos aquí.
-                </small>
+                <small className="muted">Sin movimientos.</small>
               </div>
             ) : (
               items.map((it, idx) => (
@@ -583,25 +683,21 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
                       <small className="muted">sin drop</small>
                     )}{' '}
                     {it.slot && <span className="badge">{it.slot}</span>}{' '}
-                    {fallbackFlags[idx] && (
-                      <small className="muted" title="Se intenta solo si falla una prioridad anterior del mismo grupo o drop">
-                        (fallback)
-                      </small>
-                    )}
+                    {fallbackFlags[idx] && <span className="badge claim">fallback</span>}
                     {it.note && <div className="sub">{it.note}</div>}
                   </span>
                   <button
                     type="button"
                     className="iconbtn"
                     disabled={idx === 0}
-                    title="Subir prioridad"
+                    title="Subir"
                     onClick={() => move(idx, -1)}
                   >↑</button>
                   <button
                     type="button"
                     className="iconbtn"
                     disabled={idx === items.length - 1}
-                    title="Bajar prioridad"
+                    title="Bajar"
                     onClick={() => move(idx, 1)}
                   >↓</button>
                   <button
@@ -621,11 +717,11 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
                 disabled={saving || items.length === 0}
                 onClick={() => void saveToDisk()}
               >
-                {saving ? 'guardando…' : 'Guardar cola en disco'}
+                {saving ? 'Guardando…' : 'Guardar'}
               </button>
               <div className="sched-inline">
                 <button type="button" disabled={items.length === 0} onClick={downloadJson}>
-                  Descargar JSON
+                  Descargar
                 </button>
                 <button
                   type="button"
@@ -635,7 +731,7 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
                   Copiar JSON
                 </button>
                 <button type="button" onClick={() => setShowJson((v) => !v)}>
-                  {showJson ? 'Ocultar' : 'Ver JSON'}
+                  {showJson ? 'Ocultar' : 'JSON'}
                 </button>
               </div>
             </div>
@@ -653,35 +749,73 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
             )}
           </div>
 
+          {/* Mi roster */}
+          <div className="panel">
+            <div className="sched-cmd-head" style={{ marginBottom: 8 }}>
+              <h3 style={{ margin: 0 }}>Mi roster ({roster?.length ?? 0})</h3>
+            </div>
+            {rosterErr && <small className="muted">{rosterErr}</small>}
+            <div className="sched-roster-list">
+              {(roster ?? []).map((p) => {
+                const isDrop = dropId === p.player_id;
+                return (
+                  <div
+                    key={p.player_id}
+                    className={`sched-roster-row${isDrop ? ' sel' : ''}${p.locked ? ' locked' : ''}`}
+                  >
+                    <PosChip pos={p.pos} />
+                    <Avatar pid={p.player_id} name={p.name} />
+                    <span style={{ flex: 1 }}>
+                      {p.name} <small className="muted">{p.team}</small>
+                    </span>
+                    {p.locked ? (
+                      <span className="badge">Taxi/IR</span>
+                    ) : picked ? (
+                      <button
+                        type="button"
+                        className={isDrop ? 'danger' : ''}
+                        onClick={() => setDropId(p.player_id)}
+                      >
+                        {isDrop ? 'Drop ✓' : 'Drop'}
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+              {roster !== null && roster.length === 0 && (
+                <small className="muted">Sin datos.</small>
+              )}
+            </div>
+          </div>
+
+          {/* Ejecutar */}
           <div className="panel">
             <h3 className="sched-step">
               <span className="sched-num">3</span>
-              Probar y ejecutar en PowerShell
+              Ejecutar
             </h3>
 
             {needsSave && (
               <div className="sched-warn">
-                <span>Tienes cambios sin guardar en disco.</span>
+                <span>Cambios sin guardar.</span>
                 <button
                   type="button"
                   className="primary"
                   disabled={saving}
                   onClick={() => void saveToDisk()}
                 >
-                  Guardar ahora
+                  Guardar
                 </button>
               </div>
             )}
 
             <div className="sched-cmd">
               <div className="sched-cmd-head">
-                <small className="muted">
-                  <b>A) Chequeo en seco</b> — valida JWT, liga y drops ahora (0 cambios reales)
-                </small>
+                <small className="muted"><b>Dry-run</b></small>
                 <button
                   type="button"
                   disabled={items.length === 0}
-                  onClick={() => void copyText(cmdDry, 'Comando dry-run')}
+                  onClick={() => void copyText(cmdDry, 'Dry-run')}
                 >
                   Copiar
                 </button>
@@ -692,20 +826,18 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
             <div className="sched-cmd" style={{ marginBottom: 0, borderColor: 'var(--green)' }}>
               <div className="sched-cmd-head">
                 <small>
-                  <b>B) Armar disparo real</b> —{' '}
+                  <b>Armado</b>{' '}
                   <span className="muted">
-                    {mode === 'sunday'
-                      ? 'domingo 00:00:01 Pacific (pre-vuelo T−90s)'
-                      : `hora exacta ${atCli || '(elige arriba)'} (pre-vuelo T−90s)`}
+                    · {mode === 'sunday' ? 'dom 00:00 PST' : (atCli || 'sin hora')}
                   </span>
                 </small>
                 <button
                   type="button"
                   className="primary"
                   disabled={items.length === 0 || (mode === 'custom' && !atCli)}
-                  onClick={() => void copyText(cmdArm, 'Comando armado')}
+                  onClick={() => void copyText(cmdArm, 'Comando')}
                 >
-                  Copiar armado
+                  Copiar
                 </button>
               </div>
               <code>{cmdArm}</code>
