@@ -17,10 +17,21 @@ JITTER = 0.25  # extra random 0..JITTER per call
 
 _lock = threading.Lock()
 _last = [0.0]
+_tls = threading.local()
 
 # Contador de llamadas reales a Sleeper (para auditoría perf, sin
 # comportamiento). Se expone en /api/health. Solo crece, jamás bloquea.
 _COUNTS = {"get": 0, "post": 0}
+
+
+def _session():
+    """Session HTTP keep-alive por hilo: evita repetir handshake TCP+TLS
+    en cada llamada secuencial sin compartir cookie jar entre hilos."""
+    s = getattr(_tls, "session", None)
+    if s is None:
+        s = requests.Session()
+        _tls.session = s
+    return s
 
 
 def get_counts():
@@ -40,11 +51,11 @@ def sleeper_get(url, **kw):
     _wait()
     with _lock:
         _COUNTS["get"] += 1
-    return requests.get(url, **kw)
+    return _session().get(url, **kw)
 
 
 def sleeper_post(url, **kw):
     _wait()
     with _lock:
         _COUNTS["post"] += 1
-    return requests.post(url, **kw)
+    return _session().post(url, **kw)

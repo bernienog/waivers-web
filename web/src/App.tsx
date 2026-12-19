@@ -9,12 +9,14 @@ import Onboarding from './components/Onboarding';
 import SystemCheck from './components/SystemCheck';
 import PickupModal from './components/PickupModal';
 import Hub from './components/Hub';
+import ScheduledFaPanel from './components/ScheduledFaPanel';
 
-type Feature = 'hub' | 'dashboard';
+type Feature = 'hub' | 'dashboard' | 'scheduled';
 
 const TABS: { key: Feature; label: string }[] = [
   { key: 'hub', label: '⌂ inicio' },
   { key: 'dashboard', label: 'Mis Ligas' },
+  { key: 'scheduled', label: 'Programar FA' },
 ];
 
 export default function App() {
@@ -287,6 +289,13 @@ export default function App() {
         </>
       )}
       </div>
+      <div style={{ display: feature === 'scheduled' ? undefined : 'none' }}>
+        <ScheduledFaPanel
+          leagues={leagues}
+          defaultLeagueId={lid}
+          active={feature === 'scheduled'}
+        />
+      </div>
       {claimOpen && league && (
         <LeagueClaimModal
           league={league}
@@ -294,7 +303,7 @@ export default function App() {
           preselectedAdd={faAdd?.pid}
           preselectedName={faAdd?.name ?? ''}
           onClose={() => { setClaimOpen(false); setFaAdd(null); }}
-          onSent={() => { api.notifyClaimsChanged(league.league_id, faAdd?.pid); setClaimOpen(false); setFaAdd(null); setUpdatedAt(Date.now()); void refreshLeague(league.league_id, { verify: false }); }}
+          onSent={() => { api.notifyClaimsChanged(league.league_id, faAdd?.pid); setClaimOpen(false); setFaAdd(null); void refreshLeague(league.league_id, { verify: false }); }}
           onMultiSent={() => setUpdatedAt(Date.now())}
         />
       )}
@@ -309,7 +318,6 @@ export default function App() {
           onDone={(pid) => {
             api.notifyClaimsChanged(league.league_id, pid);
             setFaPickup(null);
-            setUpdatedAt(Date.now());
             void refreshLeague(league.league_id, { verify: false });
           }}
         />

@@ -503,3 +503,85 @@ details[open] .chev::after { content: '▾'; }
   color: var(--muted); font-size: 20px; line-height: 1;
 }
 .modal-x:hover { color: var(--text); }
+
+/* Programar FA: layout en 2 columnas sin cajas anidadas */
+.sched-grid {
+  display: grid;
+  grid-template-columns: minmax(340px, 1fr) minmax(380px, 1.15fr);
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 960px) { .sched-grid { grid-template-columns: 1fr; } }
+.sched-step {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 12px 0; font-size: 15px;
+}
+.sched-num {
+  width: 22px; height: 22px; border-radius: 50%;
+  background: var(--green); color: #04241a;
+  font-size: 12px; font-weight: 800;
+  display: inline-flex; align-items: center; justify-content: center;
+  flex-shrink: 0;
+}
+.sched-field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 12px; }
+.sched-field label { font-size: 12px; color: var(--muted); }
+.sched-field input, .sched-field select {
+  width: 100%; background: var(--bg); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px; font: inherit; font-size: 14px;
+}
+.sched-field input:focus, .sched-field select:focus {
+  outline: none; border-color: var(--green);
+}
+.sched-inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sched-two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width: 560px) { .sched-two { grid-template-columns: 1fr; } }
+.sched-hits {
+  margin-top: 4px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); max-height: 220px; overflow-y: auto;
+}
+.sched-hit {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; cursor: pointer; border-bottom: 1px solid rgba(42, 51, 82, 0.45);
+}
+.sched-hit:last-child { border-bottom: 0; }
+.sched-hit:hover { background: var(--panel-2); }
+.sched-picked {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; border: 1px solid var(--green);
+  border-radius: 8px; background: rgba(0, 209, 143, 0.08);
+}
+.sched-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.sched-chip {
+  padding: 3px 9px; border-radius: 999px; font-size: 12px;
+  background: var(--bg); color: var(--muted); border: 1px solid var(--line);
+}
+.sched-chip.on, .sched-chip:hover { color: var(--green); border-color: var(--green); }
+.sched-timebox {
+  padding: 10px 12px; border-radius: 8px; background: var(--bg);
+  border: 1px solid var(--line); font-size: 13px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.sched-cmd {
+  padding: 10px 12px; border-radius: 8px; background: var(--bg);
+  border: 1px solid var(--line); margin-bottom: 10px;
+}
+.sched-cmd-head {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 8px; margin-bottom: 6px;
+}
+.sched-cmd code {
+  display: block; font-size: 12px; color: #b9f5de;
+  overflow-x: auto; white-space: nowrap; padding-bottom: 2px;
+}
+.sched-warn {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border-radius: 8px; margin-bottom: 12px;
+  border: 1px solid var(--amber); background: rgba(255, 176, 32, 0.08);
+  font-size: 13px;
+}
+.sched-foot {
+  display: flex; gap: 8px; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; margin-top: 12px; padding-top: 12px;
+  border-top: 1px solid var(--line);
+}

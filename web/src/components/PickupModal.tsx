@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api } from '../api';
+import { api, codigoDe, textoDeError } from '../api';
 import { useEsc } from '../useEsc';
 import { PlayerCard, Avatar, PosChip } from './PlayerBits';
 import type { League } from '../types';
@@ -38,17 +38,24 @@ export default function PickupModal({ league, pid, name, pos, team, onClose, onD
 
   useEffect(() => {
     void api.roster(league.league_id)
-      .then((r) => setRoster(r.players ?? []))
-      .catch((e: unknown) => setMsg(String(e)));
+      .then((r) => {
+        // Taxi e IR viven en players[] pero Sleeper rechaza dropearlos:
+        // se filtran antes de que el usuario pueda elegirlos.
+        const locked = new Set([...(r.taxi ?? []), ...(r.reserve ?? [])]);
+        setRoster((r.players ?? []).filter((p) => !locked.has(p.player_id)));
+      })
+      .catch((e: unknown) => setMsg(textoDeError(e, codigoDe(e))));
   }, [league.league_id]);
 
   /** Errores del backend traducidos: la UI habla como persona. */
-  function friendly(raw: string): string {
+  function friendly(e: unknown): string {
+    const raw = textoDeError(e, codigoDe(e));
     const m = raw.toLowerCase();
     if (m.includes('sin drop y sin slots')) return 'No te quedan espacios libres: elige a quién sacar de tu roster.';
     if (m.includes('ya tiene dueño')) return `${name} ya está en el roster de alguien en esta liga.`;
     if (m.includes('no esta en tu roster')) return 'Ese jugador ya no está en tu roster. Recarga la lista.';
     if (m.includes('no puedes dropear')) return 'No puedes sacar a la misma persona que quieres agregar.';
+    if (m.includes('taxi/ir')) return 'Ese jugador está en taxi/IR y Sleeper no permite dropearlo así.';
     if (m.includes('rechazado')) return 'Sleeper no aceptó el movimiento. Espera un momento e inténtalo otra vez.';
     if (m.includes('app cerrada') || m.includes('failed to fetch')) return 'No pude hablar con la app. Reinténtalo.';
     return raw;
@@ -62,7 +69,7 @@ export default function PickupModal({ league, pid, name, pos, team, onClose, onD
       setMsg(`Listo: ${name} ya está en tu roster${r.transaction_id ? ' ✓' : ''}.`);
       window.setTimeout(() => onDone(pid), 900);
     } catch (e: unknown) {
-      setMsg(friendly(String(e)));
+      setMsg(friendly(e));
     } finally {
       setBusy(false);
     }
@@ -81,7 +88,7 @@ export default function PickupModal({ league, pid, name, pos, team, onClose, onD
             <PlayerCard pid={pid} name={name} pos={pos} team={team} />
             <div><small className="muted">
               Lo agregas directo a tu roster en <b>{league.name}</b>: no usa tu
-              prioridad de waivers, no descuita presupuesto y <b>se aplica al
+              prioridad de waivers, no descuenta presupuesto y <b>se aplica al
               instante</b>. No queda nada pendiente.
             </small></div>
             {free > 0 ? (
@@ -98,8 +105,12 @@ export default function PickupModal({ league, pid, name, pos, team, onClose, onD
             <div className="pickfield">
               <small className="muted">¿a quién sacas?</small>
               <select value={drop} onChange={(e) => setDrop(e.target.value)}>
-                {free > 0 && <option value="">nadie (usar un espacio libre)</option>}
-                {roster === null && <option value="">leyendo tu roster…</option>}
+                {free > 0 ? (
+                  <option value="">nadie (usar un espacio libre)</option>
+                ) : (
+                  <option value="">{roster === null ? 'leyendo tu roster…' : 'elige a quién sacar…'}</option>
+                )}
+                {free > 0 && roster === null && <option value="" disabled>leyendo tu roster…</option>}
                 {(roster ?? []).map((p) => (
                   <option key={p.player_id} value={p.player_id}>
                     {p.name}{p.pos ? ` · ${p.pos}` : ''}

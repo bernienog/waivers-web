@@ -39,6 +39,7 @@ try:
 except ImportError:
     pass
 
+from core import scoring
 from core import sleeper_private as priv
 from core import sleeper_public as pub
 from core.db import connect
@@ -86,7 +87,7 @@ async def _unhandled(request: Request, exc: Exception):
 
 # Versión del backend (health + footer UI): la única forma de saber qué
 # build corre tras un reinstall (NSIS salta archivos bloqueados).
-APP_VERSION = "0.1.48"
+APP_VERSION = "0.1.49"
 def _uid():
     """User id dinámico (el wizard lo guarda sin reinicio)."""
     return os.environ.get("SLEEPER_USER_ID", "")
@@ -882,7 +883,7 @@ def free_agents(league_id: str, q: str = "", limit: int = 20,
     # de nuestro lado" en TODAS las ligas, indistinguible de un bug. Un
     # rate limit de Sleeper por un par de recargas seguidas lo provocaba.
     try:
-        taken = pub.get_rostered_ids(league_id)
+        taken = pub.get_rostered_ids_display(league_id, fresh=fresh)
     except Exception as e:
         fail(E_SLEEPER_READ,
              "No pude leer los rosters de la liga. Espera unos segundos y "
@@ -956,6 +957,7 @@ def free_agents(league_id: str, q: str = "", limit: int = 20,
     _played_hasta = _prog.get("next_run_ms") or 0
     if (_leg > 0 and (lg_full.get("status") or "") == "in_season"
             and (win.get("pool_state") == "free" or _monday)):
+        _cx = None
         try:
             from core import fantasypros as fp
             from core import nfl_schedule as sched
@@ -972,6 +974,9 @@ def free_agents(league_id: str, q: str = "", limit: int = 20,
                 _kicked = sched.kicked_teams(_filas_sem, _now_ms)
         except Exception:
             _byes, _pre, _kicked = set(), set(), set()
+        finally:
+            if _cx is not None:
+                _cx.close()
     def fila(pid, v):
         estado = pub.resolve_player_row(pid, clears, pendientes, win, _now_ms,
                                         team=v.get("team") or "",
@@ -1002,7 +1007,7 @@ def free_agents(league_id: str, q: str = "", limit: int = 20,
     # rank 690). Las proyecciones vienen del REST público (el que usa la
     # propia UI): mapa completo local, sin JWT, una llamada con cache 6h.
     out.sort(key=_rankkey)
-    wk = _leg_week(league_id, week)
+    wk = int(week or 0) or _leg or _leg_week(league_id, week)
     if clears_all:
         have = {d["player_id"] for d in out}
         for pid in clears_all:
@@ -1062,7 +1067,6 @@ def _round(v):
 
 def _proj_points(stats, scoring_settings):
     """Puntos proyectados de la semana = stats × scoring de la liga."""
-    from core import scoring
     return scoring.points(stats or {}, scoring_settings or None)
 
 
@@ -1629,10 +1633,15 @@ def free_agent_pickup(body: PickupBody):
     import json as _json
     import time as _time
     lid = body.league_id
-    # El leg vivo de la liga, no el placeholder: el HAR del add libre
-    # mostró leg:3 y la fila del ledger debe decir eso.
-    week = _leg_week(lid, body.week)
     b = pub.get_league_bundle(lid, _uid())
+    # El leg vivo de la liga, no el placeholder: el HAR del add libre
+    # mostró leg:3 y la fila del ledger debe decir eso. Sale del bundle
+    # ya leído (cero GET extra).
+    try:
+        _leg_b = int(((b.get("league") or {}).get("settings") or {}).get("leg") or 0)
+    except (TypeError, ValueError):
+        _leg_b = 0
+    week = int(body.week or 0) or _leg_b or current_week_default()
     roster = b["roster"]
     if not roster:
         err("roster no encontrado", 404)
@@ -1645,31 +1654,43 @@ def free_agent_pickup(body: PickupBody):
             err("Drop no esta en tu roster", 422)
         if drop == str(body.player_id):
             err("No puedes dropear al mismo que agregas", 422)
+        if drop in _locked_drops(roster):
+            err("Drop en taxi/IR (Sleeper lo rechaza)", 422)
     elif _free_slots(lid, roster, _league=b["league"]) <= 0:
         err("Sin drop y sin slots libres", 422)
     rid = pub.find_roster_id(lid, _uid(), _rosters=b["rosters"])
     ok, data, raw = priv.add_free_agent(lid, body.player_id, drop, rid)
+    # Reventar cachés de la liga: el roster/slots cambiaron y el drop (si
+    # hubo) acaba de entrar en waivers con clears_at nuevo.
+    priv.bust_pending(lid)
+    pub.bust_bundle_display(lid)
+    pub.bust_waiver_cache(lid)
+    _CLEARS_CACHE.pop(lid, None)
     now = int(_time.time() * 1000)
     cx = connect()
-    cur = cx.execute(
-        "INSERT INTO claims (player_id, league_id, week, league_bid,"
-        " drop_player_id, status, user_status, payload_json, http_status,"
-        " sent_at, transaction_id, error_text, resolved_at, resolution)"
-        " VALUES (?,?,?,?,?,?,?, ?,?,?,?, ?,?,?)",
-        (body.player_id, lid, week, 0, drop,
-         "resolved" if ok else "failed", "ready",
-         _json.dumps({"source": "pickup", "add": body.player_id,
-                      "drop": drop}),
-         200 if ok else None, now,
-         (data or {}).get("transaction_id") if data else None,
-         None if ok else raw[:500], now if ok else None,
-         "won" if ok else None))
-    cx.commit()
+    try:
+        cur = cx.execute(
+            "INSERT INTO claims (player_id, league_id, week, league_bid,"
+            " drop_player_id, status, user_status, payload_json, http_status,"
+            " sent_at, transaction_id, error_text, resolved_at, resolution)"
+            " VALUES (?,?,?,?,?,?,?, ?,?,?,?, ?,?,?)",
+            (body.player_id, lid, week, 0, drop,
+             "resolved" if ok else "failed", "ready",
+             _json.dumps({"source": "pickup", "add": body.player_id,
+                          "drop": drop}),
+             200 if ok else None, now,
+             (data or {}).get("transaction_id") if data else None,
+             None if ok else raw[:500], now if ok else None,
+             "won" if ok else None))
+        cx.commit()
+        claim_id = cur.lastrowid
+    finally:
+        cx.close()
     if not ok:
         # `raw` (lo que respondió Sleeper) se queda en la DB para support y
         # en el campo `dev`; al usuario solo le llega la frase.
         fail(E_SLEEPER_WRITE, "Sleeper no aceptó el alta. Vuelve a intentarlo en un momento.", raw, dev=raw[:300])
-    return {"ok": True, "id": cur.lastrowid,
+    return {"ok": True, "id": claim_id,
             "transaction_id": (data or {}).get("transaction_id")}
 
 
@@ -2105,6 +2126,78 @@ def fp_wire_list():
         " FROM fp_wire").fetchone()
     return {"week": meta[1] or 0, "scoring": meta[2] or "",
             "fetched_at": meta[3], "count": int(meta[0]), "rows": rows}
+
+
+# ---------- cola programada de Free Agents (100% local, cero Sleeper) ----------
+
+class ScheduledQueueItem(BaseModel):
+    add: str
+    drop: str = ""
+    slot: str = ""
+    note: str = ""
+    add_name: str = ""
+    drop_name: str = ""
+
+
+class ScheduledQueueBody(BaseModel):
+    league_id: str
+    items: list[ScheduledQueueItem] = []
+
+
+def _scheduled_queue_path():
+    from core.db import _data_dir
+    return os.path.join(_data_dir(), "sunday_queue.json")
+
+
+@app.get("/api/scheduled-queue")
+def scheduled_queue_get():
+    """Lee la cola guardada en disco (sunday_queue.json). Solo local."""
+    path = _scheduled_queue_path()
+    if not os.path.isfile(path):
+        return {"path": path, "queue": None}
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = _json.load(f)
+    except (OSError, ValueError):
+        return {"path": path, "queue": None}
+    return {"path": path, "queue": data}
+
+
+@app.post("/api/scheduled-queue",
+          dependencies=[Depends(_check_local_caller)])
+def scheduled_queue_save(body: ScheduledQueueBody):
+    """Guarda la cola de Free Agents programados en disco (escritura atómica).
+    Solo archivo local: no toca Sleeper."""
+    lid = (body.league_id or "").strip()
+    if not lid:
+        err("elige una liga primero", 422)
+    clean_items = []
+    for it in body.items:
+        add_id = (it.add or "").strip()
+        if not add_id:
+            continue
+        clean_items.append({
+            "add": add_id,
+            "drop": (it.drop or "").strip(),
+            "slot": (it.slot or "").strip(),
+            "note": (it.note or "").strip(),
+            "add_name": (it.add_name or "").strip(),
+            "drop_name": (it.drop_name or "").strip(),
+        })
+    if not clean_items:
+        err("agrega al menos un jugador a la cola", 422)
+    payload = {"league_id": lid, "items": clean_items}
+    path = _scheduled_queue_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump(payload, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, path)
+    except OSError as e:
+        fail(E_LOCAL, "No pude guardar la cola en disco.", e, 500)
+    return {"ok": True, "path": path, "count": len(clean_items)}
 
 
 # ---------- SPA fallback (prod: UI + API en :3001) ----------

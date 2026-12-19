@@ -154,7 +154,16 @@ export const api = {
     window.dispatchEvent(new CustomEvent('fp:claims-changed', { detail: { league_id, player_id: player_id ?? '' } }));
   },
   pending: (id: string, fresh = false) => req<import('./types').PendingTx[]>('/pending/' + id + (fresh ? '?fresh=1' : '')),
-  search: (q: string) => req('/search?q=' + encodeURIComponent(q)),
+  search: (q: string) =>
+    req<{ player_id: string; name: string; pos?: string; team?: string; rank?: number | null; inj?: string | null }[]>(
+      '/search?q=' + encodeURIComponent(q)),
+  scheduledQueue: () =>
+    req<{ path: string; queue: ScheduledQueue | null }>('/scheduled-queue'),
+  saveScheduledQueue: (q: ScheduledQueue) =>
+    req<{ ok: boolean; path: string; count: number }>('/scheduled-queue', {
+      method: 'POST',
+      body: JSON.stringify(q),
+    }),
   watchlist: () => req<import('./types').WatchItem[]>('/watchlist'),
   watchAdd: (b: object) => req('/watchlist', { method: 'POST', body: JSON.stringify(b) }),
   watchReorder: (ids: string[]) =>
@@ -317,6 +326,20 @@ export interface SetupState {
   players_cached: boolean;
   port: number;
   frozen: boolean;
+}
+
+export interface ScheduledQueueItem {
+  add: string;
+  drop: string;
+  slot: string;
+  note: string;
+  add_name?: string;
+  drop_name?: string;
+}
+
+export interface ScheduledQueue {
+  league_id: string;
+  items: ScheduledQueueItem[];
 }
 
 export interface VerifyReport {  checked: number;

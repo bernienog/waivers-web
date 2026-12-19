@@ -5,6 +5,7 @@ Tablas: leagues_cache, rosters_cache, watchlist, claims.
 
 import os
 import sqlite3
+import threading
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS leagues_cache (
@@ -92,11 +93,16 @@ def _data_dir():
 
 DEFAULT_PATH = os.path.join(_data_dir(), "waiver.db")
 
+_INIT_LOCK = threading.Lock()
+_INIT_PATHS: set[str] = set()
 
-def connect(path=DEFAULT_PATH):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    cx = sqlite3.connect(path)
-    cx.row_factory = sqlite3.Row
+
+def _init_db(cx, is_memory: bool):
+    if not is_memory:
+        try:
+            cx.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.DatabaseError:
+            pass
     cx.executescript(SCHEMA)
     # Fase 1C: estado 'submitting' eliminado. Sobrevivientes de versiones
     # viejas vuelven a ready (nunca hubo envío a medias visible: el lock
@@ -126,4 +132,22 @@ def connect(path=DEFAULT_PATH):
     if fpcols and "scoring" not in fpcols:
         cx.execute("ALTER TABLE fp_wire ADD COLUMN scoring TEXT NOT NULL DEFAULT ''")
         cx.commit()
+
+
+def connect(path=DEFAULT_PATH):
+    is_memory = str(path) == ":memory:"
+    abs_path = ":memory:" if is_memory else os.path.abspath(path)
+    if not is_memory:
+        os.makedirs(os.path.dirname(abs_path), exist_ok=True)
+    cx = sqlite3.connect(path, timeout=15.0)
+    cx.row_factory = sqlite3.Row
+    need_init = is_memory or abs_path not in _INIT_PATHS
+    if need_init:
+        if is_memory:
+            _init_db(cx, True)
+        else:
+            with _INIT_LOCK:
+                if abs_path not in _INIT_PATHS:
+                    _init_db(cx, False)
+                    _INIT_PATHS.add(abs_path)
     return cx

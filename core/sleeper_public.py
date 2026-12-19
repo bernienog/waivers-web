@@ -122,10 +122,32 @@ def get_leagues(user_id, season):
     return r.json()
 
 
+_ROSTERS_DISPLAY: dict = {}  # league_id -> (epoch_s, [rosters])
+_ROSTERS_DISPLAY_TTL = 30  # s; solo para display de Free Agents (bust en writers)
+
+
 def get_rosters(league_id):
     r = sleeper_get(f"{BASE}/league/{league_id}/rosters", timeout=20)
     r.raise_for_status()
-    return r.json()
+    data = r.json()
+    _ROSTERS_DISPLAY[str(league_id)] = (time.time(), data)
+    return data
+
+
+def get_rosters_display(league_id, fresh=False):
+    """Rosters cacheados 30s solo para pintar (filtros/búsqueda en Free
+    Agents). Writers y availability usan get_rosters() en vivo."""
+    key = str(league_id)
+    if not fresh:
+        hit = _ROSTERS_DISPLAY.get(key)
+        if hit and (time.time() - hit[0]) < _ROSTERS_DISPLAY_TTL:
+            return hit[1]
+    return get_rosters(league_id)
+
+
+def get_rostered_ids_display(league_id, fresh=False):
+    """Set de player_ids con dueño (cache 30s para display de Free Agents)."""
+    return get_rostered_ids(league_id, _rosters=get_rosters_display(league_id, fresh=fresh))
 
 
 # La hora publicada es el inicio de la cola, no su resolución. Sleeper tarda
@@ -176,7 +198,10 @@ def get_transactions(league_id, week):
 def get_league(league_id):
     r = sleeper_get(f"{BASE}/league/{league_id}", timeout=20)
     r.raise_for_status()
-    return r.json()
+    j = r.json()
+    if isinstance(j, dict) and j:
+        _LEAGUE_CACHE[str(league_id)] = (time.time(), j)
+    return j
 
 
 def get_league_bundle(league_id, user_id):
@@ -221,8 +246,10 @@ def bust_bundle_display(league_id=None):
     esa liga ya cambiaron y el cache de display quedó viejo."""
     if league_id is None:
         _BUNDLE_DISPLAY.clear()
+        _ROSTERS_DISPLAY.clear()
     else:
         _BUNDLE_DISPLAY.pop(league_id, None)
+        _ROSTERS_DISPLAY.pop(str(league_id), None)
 
 
 def cache_stats():
@@ -237,6 +264,8 @@ def clear_process_caches():
     un cambio de usuario deja datos del anterior en memoria hasta que
     expire el TTL."""
     _BUNDLE_DISPLAY.clear()
+    _ROSTERS_DISPLAY.clear()
+    _LEAGUE_CACHE.clear()
     _ROSTER_ID_MEMO.clear()
 
 
@@ -618,9 +647,18 @@ def resolve_player_row(pid, clears, pending_player_ids, pool, now_ms=None,
     pid = str(pid)
     propio = (clears or {}).get(pid)
     futuro = isinstance(propio, (int, float)) and not isinstance(propio, bool) and propio > ahora
-    pendiente = pid in set(pending_player_ids or [])
+    pend_set = (pending_player_ids if isinstance(pending_player_ids, (set, frozenset))
+                else set(pending_player_ids or ()))
+    pendiente = pid in pend_set
     pool = pool or {}
     estado_pool = pool.get("pool_state")
+    equipo = (team or "").upper()
+    bye_set = (bye_teams if isinstance(bye_teams, (set, frozenset))
+               else set(bye_teams or ()))
+    pre_set = (pregame_teams if isinstance(pregame_teams, (set, frozenset))
+               else set(pregame_teams or ()))
+    kicked_set = (kicked_teams if isinstance(kicked_teams, (set, frozenset))
+                  else set(kicked_teams or ()))
 
     if futuro or pendiente:
         estado, accion, bloqueada, desconocida = "locked", "claim", True, False
@@ -634,12 +672,11 @@ def resolve_player_row(pid, clears, pending_player_ids, pool, now_ms=None,
                    else "jugador en waivers por drop reciente")
     elif (monday_bye_free and estado_pool == "locked"
             and (pool.get("debug") or {}).get("mode") == "weekly"
-            and ((team or "").upper() in set(bye_teams or ())
-                 or (team or "").upper() in set(pregame_teams or ()))):
+            and (equipo in bye_set or equipo in pre_set)):
         estado, accion, bloqueada, desconocida = "free", "pickup", False, False
         hasta = None
         detalle = ("equipo en semana de descanso"
-                   if (team or "").upper() in set(bye_teams or ())
+                   if equipo in bye_set
                    else "juega el lunes (previo al kickoff)")
     elif estado_pool == "uncertain":
         estado, accion, bloqueada, desconocida = "uncertain", "none", False, True
@@ -653,8 +690,7 @@ def resolve_player_row(pid, clears, pending_player_ids, pool, now_ms=None,
         estado, accion, bloqueada, desconocida = "locked", "claim", True, False
         hasta = pool.get("until_ms")
         detalle = pool.get("reason", "")
-    elif (estado_pool == "free"
-            and (team or "").upper() in set(kicked_teams or ())):
+    elif estado_pool == "free" and equipo in kicked_set:
         # Jugó esta semana: va a waivers hasta el próximo cierre, aunque el
         # pool esté libre (jueves noche jugando el domingo en la mañana es
         # el caso que dolía: + de viernes a domingo donde Sleeper da W).
