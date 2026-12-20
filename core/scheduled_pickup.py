@@ -130,7 +130,7 @@ def classify_pickup_error(raw: str = "", exc: Exception | None = None,
     if any(k in low for k in (
         "too many players", "roster is full", "not on your roster",
         "drop player", "taxi", "reserve", "ir slot", "invalid drop",
-        "cannot drop"
+        "cannot drop", "already started"
     )):
         return "roster_invalid"
     if any(k in low for k in (
@@ -192,11 +192,23 @@ def _player_label(pid: str, fallback: str, pmap: dict) -> str:
     return str(pid)
 
 
+def _default_kicked_teams(leg: int, check_ms: int) -> set[str]:
+    from core import nfl_schedule as sched
+    cx = connect()
+    try:
+        rows = sched.ensure_week(cx, leg, now_ms=check_ms)
+        return sched.kicked_teams(rows, check_ms)
+    finally:
+        cx.close()
+
+
 def preflight(league_id: str, items: list[dict], user_id: str, *,
+              target_ms: int | None = None,
               _get_bundle=pub.get_league_bundle,
-              _get_players_map=None) -> dict:
-    """Lectura única pre-vuelo (T-90s): valida roster, slots, Taxi/IR y poda
-    jugadores ya tomados o propios antes de disparar."""
+              _get_players_map=None,
+              _get_kicked_teams=None) -> dict:
+    """Lectura única pre-vuelo (T-90s): valida roster, slots, Taxi/IR,
+    kickoffs de drops y poda jugadores ya tomados o propios antes de disparar."""
     b = _get_bundle(league_id, user_id)
     lg = b.get("league") or {}
     roster = b.get("roster")
@@ -206,6 +218,8 @@ def preflight(league_id: str, items: list[dict], user_id: str, *,
 
     rid = int(roster["roster_id"])
     my_players = {str(p) for p in (roster.get("players") or [])}
+    starters = {str(p) for p in (roster.get("starters") or [])
+                if str(p) and str(p) != "0"}
     locked_drops = (
         {str(p) for p in (roster.get("taxi") or [])}
         | {str(p) for p in (roster.get("reserve") or [])}
@@ -213,8 +227,10 @@ def preflight(league_id: str, items: list[dict], user_id: str, *,
     rostered_all = pub.get_rostered_ids(league_id, _rosters=rosters)
     space = pub.roster_space(lg, roster)
     free_slots = int(space.get("free", 0))
+    settings = lg.get("settings") or {}
+    bench_lock = int(settings.get("bench_lock") or 0) == 1
     try:
-        leg = int((lg.get("settings") or {}).get("leg") or 0)
+        leg = int(settings.get("leg") or 0)
     except (TypeError, ValueError):
         leg = 0
     week = leg or current_week_default()
@@ -226,6 +242,15 @@ def preflight(league_id: str, items: list[dict], user_id: str, *,
         except Exception:
             pmap = {}
 
+    kicked: set[str] = set()
+    if leg > 0 and (lg.get("status") or "") == "in_season":
+        check_ms = int(target_ms) if target_ms else int(time.time() * 1000)
+        try:
+            fn = _get_kicked_teams or _default_kicked_teams
+            kicked = {str(t).upper() for t in (fn(leg, check_ms) or ())}
+        except Exception:
+            kicked = set()
+
     active = []
     pruned = []
     for it in items:
@@ -235,6 +260,11 @@ def preflight(league_id: str, items: list[dict], user_id: str, *,
         enriched["add_label"] = _player_label(add_id, it.get("add_name", ""), pmap)
         enriched["drop_label"] = (_player_label(drop_id, it.get("drop_name", ""), pmap)
                                   if drop_id else "sin drop (slot libre)")
+        drop_team = str((pmap.get(drop_id) or {}).get("team") or "").upper() if drop_id else ""
+        drop_played_locked = bool(
+            drop_id and drop_team and drop_team in kicked
+            and (drop_id in starters or bench_lock)
+        )
 
         reason = ""
         if add_id in my_players:
@@ -247,6 +277,8 @@ def preflight(league_id: str, items: list[dict], user_id: str, *,
             reason = "el drop no está en tu roster"
         elif drop_id and drop_id in locked_drops:
             reason = "el drop está en taxi/IR"
+        elif drop_played_locked:
+            reason = "el drop ya jugó esta semana"
         elif not drop_id and free_slots <= 0:
             reason = "sin drop y sin espacios libres"
 

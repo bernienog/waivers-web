@@ -15,7 +15,9 @@ interface RosterPlayer {
   name: string;
   pos?: string;
   team?: string;
-  locked?: boolean;
+  taxiOrIr?: boolean;
+  starter?: boolean;
+  kickoffMs?: number;
 }
 
 type ScheduleMode = 'sunday' | 'custom';
@@ -47,7 +49,7 @@ function toCliAt(val: string): string {
   return clean.length === 16 ? `${clean}:01` : clean;
 }
 
-function nextSundayPreview(): { pacific: string; local: string } {
+function nextSundayPreview(): { pacific: string; local: string; ms: number } {
   const now = new Date();
   const fmtParts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/Los_Angeles',
@@ -79,7 +81,7 @@ function nextSundayPreview(): { pacific: string; local: string } {
     weekday: 'short', day: 'numeric', month: 'short',
     hour: '2-digit', minute: '2-digit', second: '2-digit',
   });
-  return { pacific, local };
+  return { pacific, local, ms: exact.getTime() };
 }
 
 export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
@@ -112,8 +114,9 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
   const [faLoading, setFaLoading] = useState(false);
   const [faErr, setFaErr] = useState('');
 
-  // Roster real de la liga (con bandera locked para Taxi/IR)
+  // Roster real de la liga
   const [roster, setRoster] = useState<RosterPlayer[] | null>(null);
+  const [benchLock, setBenchLock] = useState(false);
   const [rosterErr, setRosterErr] = useState('');
 
   // Compositor rápido al hacer clic en un agente libre
@@ -202,8 +205,16 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
     void loadFreeAgents('', 'ALL', faSort, faSeq.current, false);
     void api.roster(leagueId)
       .then((r) => {
-        const locked = new Set([...(r.taxi ?? []), ...(r.reserve ?? [])]);
-        setRoster((r.players ?? []).map((p) => ({ ...p, locked: locked.has(p.player_id) })));
+        const taxiIr = new Set([...(r.taxi ?? []), ...(r.reserve ?? [])]);
+        const starters = new Set(r.starters ?? []);
+        const kickoffs = r.kickoffs ?? {};
+        setBenchLock(Boolean(r.bench_lock));
+        setRoster((r.players ?? []).map((p) => ({
+          ...p,
+          taxiOrIr: taxiIr.has(p.player_id),
+          starter: starters.has(p.player_id),
+          kickoffMs: kickoffs[p.player_id] ?? 0,
+        })));
       })
       .catch((e: unknown) => {
         setRoster([]);
@@ -317,14 +328,31 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
     }
   }
 
+  const targetMs = useMemo(() => {
+    if (mode === 'sunday') return sundayInfo.ms;
+    const parsed = Date.parse(customAt);
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  }, [mode, sundayInfo.ms, customAt]);
+
+  function dropLockReason(p: RosterPlayer): string {
+    if (p.taxiOrIr) return 'Taxi/IR';
+    if (p.kickoffMs && p.kickoffMs <= targetMs && (p.starter || benchLock)) return 'Jugó';
+    return '';
+  }
+
   const queuedIds = useMemo(() => new Set(items.map((x) => x.add)), [items]);
   const existingSlots = useMemo(
     () => Array.from(new Set(items.map((x) => x.slot).filter(Boolean))),
     [items],
   );
-  const droppableRoster = useMemo(
-    () => (roster ?? []).filter((p) => !p.locked),
+  const rosterById = useMemo(
+    () => new Map((roster ?? []).map((p) => [p.player_id, p])),
     [roster],
+  );
+  const droppableRoster = useMemo(
+    () => (roster ?? []).filter((p) => !dropLockReason(p)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [roster, targetMs, benchLock],
   );
 
   const fallbackFlags = useMemo(() => {
@@ -592,7 +620,7 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
                   )}
                   {droppableRoster.map((p) => (
                     <option key={p.player_id} value={p.player_id}>
-                      {p.name}{p.pos ? ` · ${p.pos}` : ''}
+                      {p.name}{p.pos ? ` · ${p.pos}` : ''}{p.starter ? ' · Starter' : ''}
                     </option>
                   ))}
                 </select>
@@ -683,7 +711,12 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
                       <small className="muted">sin drop</small>
                     )}{' '}
                     {it.slot && <span className="badge">{it.slot}</span>}{' '}
-                    {fallbackFlags[idx] && <span className="badge claim">fallback</span>}
+                    {fallbackFlags[idx] && <span className="badge claim">fallback</span>}{' '}
+                    {it.drop && (() => {
+                      const rp = rosterById.get(it.drop);
+                      const reason = rp ? dropLockReason(rp) : '';
+                      return reason ? <span className="badge warn">drop: {reason}</span> : null;
+                    })()}
                     {it.note && <div className="sub">{it.note}</div>}
                   </span>
                   <button
@@ -758,18 +791,20 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
             <div className="sched-roster-list">
               {(roster ?? []).map((p) => {
                 const isDrop = dropId === p.player_id;
+                const lockReason = dropLockReason(p);
                 return (
                   <div
                     key={p.player_id}
-                    className={`sched-roster-row${isDrop ? ' sel' : ''}${p.locked ? ' locked' : ''}`}
+                    className={`sched-roster-row${isDrop ? ' sel' : ''}${lockReason ? ' locked' : ''}`}
                   >
                     <PosChip pos={p.pos} />
                     <Avatar pid={p.player_id} name={p.name} />
                     <span style={{ flex: 1 }}>
                       {p.name} <small className="muted">{p.team}</small>
                     </span>
-                    {p.locked ? (
-                      <span className="badge">Taxi/IR</span>
+                    {!lockReason && p.starter && <span className="badge claim">Starter</span>}
+                    {lockReason ? (
+                      <span className="badge">{lockReason}</span>
                     ) : picked ? (
                       <button
                         type="button"

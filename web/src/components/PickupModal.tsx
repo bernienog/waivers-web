@@ -4,7 +4,7 @@ import { useEsc } from '../useEsc';
 import { PlayerCard, Avatar, PosChip } from './PlayerBits';
 import type { League } from '../types';
 
-interface RosterPlayer { player_id: string; name: string; pos?: string }
+interface RosterPlayer { player_id: string; name: string; pos?: string; starter?: boolean }
 
 /** Agregar un agente libre directo a tu roster (sin waivers).
  *
@@ -39,10 +39,14 @@ export default function PickupModal({ league, pid, name, pos, team, onClose, onD
   useEffect(() => {
     void api.roster(league.league_id)
       .then((r) => {
-        // Taxi e IR viven en players[] pero Sleeper rechaza dropearlos:
-        // se filtran antes de que el usuario pueda elegirlos.
-        const locked = new Set([...(r.taxi ?? []), ...(r.reserve ?? [])]);
-        setRoster((r.players ?? []).filter((p) => !locked.has(p.player_id)));
+        // Taxi/IR y jugadores bloqueados por partido jugado no son dropeables.
+        const locked = new Set([...(r.taxi ?? []), ...(r.reserve ?? []), ...(r.played_locked ?? [])]);
+        const starters = new Set(r.starters ?? []);
+        setRoster(
+          (r.players ?? [])
+            .filter((p) => !locked.has(p.player_id))
+            .map((p) => ({ ...p, starter: starters.has(p.player_id) })),
+        );
       })
       .catch((e: unknown) => setMsg(textoDeError(e, codigoDe(e))));
   }, [league.league_id]);
@@ -113,7 +117,7 @@ export default function PickupModal({ league, pid, name, pos, team, onClose, onD
                 {free > 0 && roster === null && <option value="" disabled>leyendo tu roster…</option>}
                 {(roster ?? []).map((p) => (
                   <option key={p.player_id} value={p.player_id}>
-                    {p.name}{p.pos ? ` · ${p.pos}` : ''}
+                    {p.name}{p.pos ? ` · ${p.pos}` : ''}{p.starter ? ' · Starter' : ''}
                   </option>
                 ))}
               </select>

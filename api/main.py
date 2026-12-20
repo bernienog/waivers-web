@@ -87,7 +87,7 @@ async def _unhandled(request: Request, exc: Exception):
 
 # Versión del backend (health + footer UI): la única forma de saber qué
 # build corre tras un reinstall (NSIS salta archivos bloqueados).
-APP_VERSION = "0.1.50"
+APP_VERSION = "0.1.51"
 def _uid():
     """User id dinámico (el wizard lo guarda sin reinicio)."""
     return os.environ.get("SLEEPER_USER_ID", "")
@@ -658,11 +658,51 @@ def roster(league_id: str):
     order = {"QB": 0, "RB": 1, "WR": 2, "TE": 3, "K": 4, "DEF": 5}
     players.sort(key=lambda p: (order.get((p.get("pos") or "").upper(), 99),
                                 p.get("name") or ""))
+    starters = [str(p) for p in (r.get("starters") or []) if str(p) and str(p) != "0"]
+    starters_set = set(starters)
+    bench_lock = False
+    kickoffs: dict[str, int] = {}
+    played_locked: list[str] = []
+    try:
+        lg_full = pub.get_league_full(league_id) or {}
+        st = lg_full.get("settings") or {}
+        bench_lock = int(st.get("bench_lock") or 0) == 1
+        leg = int(st.get("leg") or 0)
+        if leg > 0 and (lg_full.get("status") or "") == "in_season":
+            from core import nfl_schedule as sched
+            now_ms = int(time.time() * 1000)
+            cx = connect()
+            try:
+                rows = sched.ensure_week(cx, leg, now_ms=now_ms)
+            finally:
+                cx.close()
+            team_start: dict[str, int] = {}
+            for g in rows or []:
+                ms = int(g["start_ms"] or 0)
+                if ms <= 0:
+                    continue
+                for tm in (str(g["away"] or "").upper(), str(g["home"] or "").upper()):
+                    if tm:
+                        team_start[tm] = ms
+            for p in players:
+                pid = str(p["player_id"])
+                tm = (p.get("team") or "").upper()
+                ms = team_start.get(tm, 0)
+                if ms:
+                    kickoffs[pid] = ms
+                    if ms <= now_ms and (pid in starters_set or bench_lock):
+                        played_locked.append(pid)
+    except Exception:
+        pass
     # Taxi/IR viven dentro de players[] pero NO son dropeables via claim
     # (Sleeper muerde con error): se exponen para filtrar en UI + validador.
     return {"roster_id": r["roster_id"], "players": players,
             "taxi": [str(p) for p in (r.get("taxi") or [])],
-            "reserve": [str(p) for p in (r.get("reserve") or [])]}
+            "reserve": [str(p) for p in (r.get("reserve") or [])],
+            "starters": starters,
+            "bench_lock": bench_lock,
+            "kickoffs": kickoffs,
+            "played_locked": played_locked}
 
 
 @app.get("/api/availability/{league_id}/{player_id}")

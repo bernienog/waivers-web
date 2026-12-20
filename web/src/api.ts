@@ -120,7 +120,16 @@ export const api = {
     req<{ clears: Record<string, number>; stale: boolean; age_s: number | null }>(
       '/waiver-clears/' + id +
       (fresh || past ? `?fresh=${fresh ? 1 : 0}&past=${past ? 1 : 0}` : '')),
-  roster: (id: string) => req<{ roster_id: number; players: { player_id: string; name: string; pos?: string; team?: string }[]; taxi: string[]; reserve: string[] }>('/leagues/' + id + '/roster'),
+  roster: (id: string) => req<{
+    roster_id: number;
+    players: { player_id: string; name: string; pos?: string; team?: string }[];
+    taxi: string[];
+    reserve: string[];
+    starters?: string[];
+    bench_lock?: boolean;
+    kickoffs?: Record<string, number>;
+    played_locked?: string[];
+  }>('/leagues/' + id + '/roster'),
   /** Agentes libres con filtros. Antes lo hacía un fetch a mano en el panel
    *  y se saltaba el saneo de errores: todo pasa por `req()`.
    *
