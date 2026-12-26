@@ -87,7 +87,7 @@ async def _unhandled(request: Request, exc: Exception):
 
 # Versión del backend (health + footer UI): la única forma de saber qué
 # build corre tras un reinstall (NSIS salta archivos bloqueados).
-APP_VERSION = "0.1.51"
+APP_VERSION = "0.1.52"
 def _uid():
     """User id dinámico (el wizard lo guarda sin reinicio)."""
     return os.environ.get("SLEEPER_USER_ID", "")
@@ -644,7 +644,7 @@ def league_one(league_id: str):
 
 
 @app.get("/api/leagues/{league_id}/roster")
-def roster(league_id: str):
+def roster(league_id: str, fresh: int = 0):
     r = pub.get_my_roster(league_id, _uid())
     if not r:
         err("roster no encontrado", 404)
@@ -663,8 +663,10 @@ def roster(league_id: str):
     bench_lock = False
     kickoffs: dict[str, int] = {}
     played_locked: list[str] = []
+    free_slots = None
     try:
-        lg_full = pub.get_league_full(league_id) or {}
+        lg_full = pub.get_league_full(league_id, fresh=bool(fresh)) or {}
+        free_slots = int(pub.roster_space(lg_full, r).get("free", 0))
         st = lg_full.get("settings") or {}
         bench_lock = int(st.get("bench_lock") or 0) == 1
         leg = int(st.get("leg") or 0)
@@ -702,7 +704,8 @@ def roster(league_id: str):
             "starters": starters,
             "bench_lock": bench_lock,
             "kickoffs": kickoffs,
-            "played_locked": played_locked}
+            "played_locked": played_locked,
+            "free_slots": free_slots}
 
 
 @app.get("/api/availability/{league_id}/{player_id}")

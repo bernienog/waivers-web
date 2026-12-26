@@ -84,9 +84,10 @@ function nextSundayPreview(): { pacific: string; local: string; ms: number } {
   return { pacific, local, ms: exact.getTime() };
 }
 
-export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
+export default function ScheduledFaPanel({ leagues, defaultLeagueId, tick, active }: {
   leagues: League[];
   defaultLeagueId: string;
+  tick: number;
   active: boolean;
 }) {
   const [leagueId, setLeagueId] = useState(defaultLeagueId);
@@ -117,6 +118,7 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
   // Roster real de la liga
   const [roster, setRoster] = useState<RosterPlayer[] | null>(null);
   const [benchLock, setBenchLock] = useState(false);
+  const [liveFreeSlots, setLiveFreeSlots] = useState<number | null>(null);
   const [rosterErr, setRosterErr] = useState('');
 
   // Compositor rápido al hacer clic en un agente libre
@@ -135,7 +137,7 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
     () => leagues.find((l) => l.league_id === leagueId) ?? leagues[0] ?? null,
     [leagues, leagueId],
   );
-  const freeSlots = league?.roster_space?.free ?? 0;
+  const freeSlots = liveFreeSlots ?? league?.roster_space?.free ?? 0;
   const posTabs = useMemo(() => tabsFor(league?.roster_positions), [league?.roster_positions]);
   const sundayInfo = useMemo(() => nextSundayPreview(), []);
 
@@ -192,23 +194,15 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
     faTimer.current = window.setTimeout(() => { void loadFreeAgents(q, p, s, seq); }, 250);
   }
 
-  // Cargar roster + agentes libres al activar o cambiar de liga
-  useEffect(() => {
-    if (!active || !leagueId) return;
-    setRoster(null);
+  function loadRoster(lid: string, fresh = false) {
     setRosterErr('');
-    setPicked(null);
-    setDropId('');
-    setFaQuery('');
-    setFaPos('ALL');
-    faSeq.current += 1;
-    void loadFreeAgents('', 'ALL', faSort, faSeq.current, false);
-    void api.roster(leagueId)
+    return api.roster(lid, fresh)
       .then((r) => {
         const taxiIr = new Set([...(r.taxi ?? []), ...(r.reserve ?? [])]);
         const starters = new Set(r.starters ?? []);
         const kickoffs = r.kickoffs ?? {};
         setBenchLock(Boolean(r.bench_lock));
+        if (typeof r.free_slots === 'number') setLiveFreeSlots(r.free_slots);
         setRoster((r.players ?? []).map((p) => ({
           ...p,
           taxiOrIr: taxiIr.has(p.player_id),
@@ -220,11 +214,25 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
         setRoster([]);
         setRosterErr(textoDeError(e, codigoDe(e)));
       });
+  }
+
+  // Cargar roster + agentes libres al activar, cambiar de liga o refrescar global
+  useEffect(() => {
+    if (!active || !leagueId) return;
+    setRoster(null);
+    setLiveFreeSlots(null);
+    setPicked(null);
+    setDropId('');
+    setFaQuery('');
+    setFaPos('ALL');
+    faSeq.current += 1;
+    void loadFreeAgents('', 'ALL', faSort, faSeq.current, true);
+    void loadRoster(leagueId, true);
     return () => {
       if (faTimer.current !== null) window.clearTimeout(faTimer.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, leagueId]);
+  }, [active, leagueId, tick]);
 
   function bumpMinutes(mins: number) {
     const d = new Date(Date.now() + mins * 60_000);
@@ -479,11 +487,12 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
             <button
               type="button"
               className="iconbtn"
-              title="Refrescar"
+              title="Refrescar agentes libres y roster"
               disabled={faLoading}
               onClick={() => {
                 faSeq.current += 1;
                 void loadFreeAgents(faQuery, faPos, faSort, faSeq.current, true);
+                if (leagueId) void loadRoster(leagueId, true);
               }}
             >
               ↻
@@ -790,12 +799,11 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
             {rosterErr && <small className="muted">{rosterErr}</small>}
             <div className="sched-roster-list">
               {(roster ?? []).map((p) => {
-                const isDrop = dropId === p.player_id;
                 const lockReason = dropLockReason(p);
                 return (
                   <div
                     key={p.player_id}
-                    className={`sched-roster-row${isDrop ? ' sel' : ''}${lockReason ? ' locked' : ''}`}
+                    className={`sched-roster-row${lockReason ? ' locked' : ''}`}
                   >
                     <PosChip pos={p.pos} />
                     <Avatar pid={p.player_id} name={p.name} />
@@ -803,17 +811,7 @@ export default function ScheduledFaPanel({ leagues, defaultLeagueId, active }: {
                       {p.name} <small className="muted">{p.team}</small>
                     </span>
                     {!lockReason && p.starter && <span className="badge claim">Starter</span>}
-                    {lockReason ? (
-                      <span className="badge">{lockReason}</span>
-                    ) : picked ? (
-                      <button
-                        type="button"
-                        className={isDrop ? 'danger' : ''}
-                        onClick={() => setDropId(p.player_id)}
-                      >
-                        {isDrop ? 'Drop ✓' : 'Drop'}
-                      </button>
-                    ) : null}
+                    {lockReason && <span className="badge">{lockReason}</span>}
                   </div>
                 );
               })}

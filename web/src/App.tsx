@@ -293,6 +293,7 @@ export default function App() {
         <ScheduledFaPanel
           leagues={leagues}
           defaultLeagueId={lid}
+          tick={updatedAt ?? 0}
           active={feature === 'scheduled'}
         />
       </div>
